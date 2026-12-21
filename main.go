@@ -5,7 +5,9 @@ import (
 	"chopwise/model"
 	"errors"
 	"log"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -28,7 +30,90 @@ func healthHandler(context *gin.Context) {
 }
 
 func getAllFoods(context *gin.Context) {
-	foods, err := model.GetAllFoods()
+	var searchFilter *string
+	search := context.Query("search")
+
+	if search != "" {
+		searchFilter = &search
+	}
+
+	var categoryID *uuid.UUID
+	categoryValue := context.Query("categoryId")
+
+	if categoryValue != "" {
+		parsedCategoryID, err := uuid.Parse(categoryValue)
+		if err != nil {
+			context.JSON(http.StatusBadRequest, gin.H{"message": "Invalid category ID"})
+			return
+		}
+		categoryID = &parsedCategoryID
+	}
+
+	var MinPrice *int64
+	MinPriceValue := context.Query("min_price")
+
+	if MinPriceValue != "" {
+		parsedMinPrice, err := strconv.ParseInt(MinPriceValue, 10, 64)
+		if err != nil {
+			context.JSON(http.StatusBadRequest, gin.H{"message": "Could not parse minPrice value"})
+			return
+		}
+
+		MinPrice = &parsedMinPrice
+	}
+
+	var MaxPrice *int64
+	MaxPriceValue := context.Query("max_price")
+
+	if MaxPriceValue != "" {
+		parsedMaxPrice, err := strconv.ParseInt(MaxPriceValue, 10, 64)
+		if err != nil {
+			context.JSON(http.StatusBadRequest, gin.H{"message": "Could not parse maxPrice value"})
+			return
+		}
+
+		MaxPrice = &parsedMaxPrice
+	}
+
+	sortBy := context.DefaultQuery("sort_by", "name")
+	order := context.DefaultQuery("order", "asc")
+	limit := context.DefaultQuery("limit", "10")
+	page := context.DefaultQuery("page", "1")
+
+	limitValue, err := strconv.Atoi(limit)
+
+	if err != nil || limitValue < 1 || limitValue > 100 {
+		context.JSON(400, gin.H{"message": "Invalid limit"})
+		return
+	}
+
+	pageValue, err := strconv.Atoi(page)
+	if err != nil || pageValue < 1 {
+		context.JSON(400, gin.H{"message": "Invalid page"})
+		return
+	}
+	if sortBy != "price" && sortBy != "name" {
+		context.JSON(400, gin.H{"message": "Invalid sort_by"})
+		return
+	}
+
+	if order != "asc" && order != "desc" {
+		context.JSON(400, gin.H{"message": "Invalid order"})
+		return
+	}
+
+	offset := (pageValue - 1) * limitValue
+
+	foods, total, err := model.GetAllFoods(model.FoodFilter{
+		Search:     searchFilter,
+		CategoryID: categoryID,
+		MinPrice:   MinPrice,
+		MaxPrice:   MaxPrice,
+		SortBy:     sortBy,
+		Order:      order,
+		Limit:      limitValue,
+		Offset:     offset,
+	})
 
 	if err != nil {
 		log.Println("GetAllFoods error:", err)
@@ -38,7 +123,16 @@ func getAllFoods(context *gin.Context) {
 		return
 	}
 
-	context.JSON(http.StatusOK, gin.H{"message": "successfully", "data": foods})
+	totalPages := int(math.Ceil(float64(total) / float64(limitValue)))
+
+	meta := model.Meta{
+		Page:      pageValue,
+		Limit:     limitValue,
+		Total:     total,
+		TotalPage: max(1, totalPages),
+	}
+
+	context.JSON(http.StatusOK, gin.H{"message": "successfully", "length": meta.Total, "data": foods, "meta": meta})
 }
 
 func getFood(context *gin.Context) {

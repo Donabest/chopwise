@@ -18,7 +18,31 @@ type Food struct {
 	ImageURL       string    `json:"image_url"`
 }
 
-func GetAllFoods() ([]Food, error) {
+type Categories struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	Slug string    `json:"slug"`
+}
+
+type FoodFilter struct {
+	Search     *string
+	CategoryID *uuid.UUID
+	MinPrice   *int64
+	MaxPrice   *int64
+	SortBy     string
+	Order      string
+	Limit      int
+	Offset     int
+}
+
+type Meta struct {
+	Page      int
+	Limit     int
+	Total     int64
+	TotalPage int
+}
+
+func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	query := `
     SELECT
         f.id,
@@ -32,13 +56,32 @@ func GetAllFoods() ([]Food, error) {
         f.image_url
     FROM foods f
     JOIN categories c ON f.category_id = c.id
-    ORDER BY f.id
+	WHERE ($1::TEXT IS NULL OR f.name ILIKE '%'||$1|| '%')
+	AND ($2::UUID IS NULL OR f.category_id=$2)
+	AND ($3::BIGINT IS NULL OR f.estimated_price >= $3)
+	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4)
+	ORDER BY
+		CASE WHEN $5 = 'price' AND $6 = 'asc' THEN f.estimated_price END ASC,
+		CASE WHEN $5 = 'price' AND $6 = 'desc' THEN f.estimated_price END DESC,
+		CASE WHEN $5 = 'name' AND $6 = 'asc' THEN f.name END ASC,
+		CASE WHEN $5 = 'name' AND $6 = 'desc' THEN f.name END DESC,
+    f.id ASC
+    LIMIT $7
+    OFFSET $8;
 `
 
-	rows, err := db.DBpool.Query(db.Ctx, query)
+	countQuery := `
+	SELECT COUNT(*)
+    FROM foods f
+	WHERE ($1::TEXT IS NULL OR f.name ILIKE '%'||$1|| '%')
+	AND ($2::UUID IS NULL OR f.category_id=$2)
+	AND ($3::BIGINT IS NULL OR f.estimated_price >= $3)
+	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4);`
+
+	rows, err := db.DBpool.Query(db.Ctx, query, foodFiter.Search, foodFiter.CategoryID, foodFiter.MinPrice, foodFiter.MaxPrice, foodFiter.SortBy, foodFiter.Order, foodFiter.Limit, foodFiter.Offset)
 
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	defer rows.Close()
@@ -49,7 +92,7 @@ func GetAllFoods() ([]Food, error) {
 		var food Food
 		err := rows.Scan(&food.ID, &food.Name, &food.Slug, &food.Description, &food.EstimatedPrice, &food.Currency, &food.CategoryID, &food.Category, &food.ImageURL)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		foods = append(foods, food)
@@ -58,10 +101,21 @@ func GetAllFoods() ([]Food, error) {
 	err = rows.Err()
 
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	return foods, nil
+	var total int64
+
+	err = db.DBpool.QueryRow(
+		db.Ctx,
+		countQuery,
+		foodFiter.Search,
+		foodFiter.CategoryID,
+		foodFiter.MinPrice,
+		foodFiter.MaxPrice,
+	).Scan(&total)
+
+	return foods, total, nil
 }
 
 func GetFoodById(id uuid.UUID) (*Food, error) {
@@ -94,9 +148,8 @@ func GetFoodById(id uuid.UUID) (*Food, error) {
 	return &food, err
 }
 
-func GetFoodCategories() ([]string, error) {
-	query := `SELECT DISTINCT category FROM foods
-	ORDER BY category`
+func GetFoodCategories() ([]Categories, error) {
+	query := `SELECT id, name, slug FROM categories`
 
 	rows, err := db.DBpool.Query(db.Ctx, query)
 
@@ -106,11 +159,11 @@ func GetFoodCategories() ([]string, error) {
 
 	defer rows.Close()
 
-	var categories []string
+	var categories []Categories
 
 	for rows.Next() {
-		var category string
-		err = rows.Scan(&category)
+		var category Categories
+		err = rows.Scan(&category.ID, &category.Name, &category.Slug)
 		if err != nil {
 			return nil, err
 		}
