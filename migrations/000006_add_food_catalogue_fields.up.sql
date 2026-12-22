@@ -1,0 +1,12 @@
+ALTER TABLE foods
+ADD COLUMN food_type VARCHAR(100);
+
+ALTER TABLE foods
+ADD COLUMN cuisine VARCHAR(100);
+
+ALTER TABLE foods
+ADD COLUMN serving_size VARCHAR(100);
+
+ALTER TABLE foods
+ADD COLUMN prep_time_minutes INTEGER;
+

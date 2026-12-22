@@ -2,20 +2,31 @@ package model
 
 import (
 	"chopwise/db"
+	"encoding/json"
 
 	"github.com/google/uuid"
 )
 
 type Food struct {
-	ID             uuid.UUID `json:"id"`
-	Name           string    `json:"name"`
-	Slug           string    `json:"slug"`
-	Description    string    `json:"description"`
-	EstimatedPrice *int64    `json:"estimated_price"`
-	Currency       string    `json:"currency"`
-	CategoryID     uuid.UUID `json:"category_id"`
-	Category       string    `json:"category"`
-	ImageURL       string    `json:"image_url"`
+	ID              uuid.UUID `json:"id"`
+	Name            string    `json:"name"`
+	Slug            string    `json:"slug"`
+	Description     string    `json:"description"`
+	EstimatedPrice  *int64    `json:"estimated_price"`
+	Currency        string    `json:"currency"`
+	CategoryID      uuid.UUID `json:"category_id"`
+	Category        string    `json:"category"`
+	ImageURL        string    `json:"image_url"`
+	FoodType        *string   `json:"food_type"`
+	Cuisine         *string   `json:"cuisine"`
+	ServingSize     *string   `json:"serving_size"`
+	PrepTimeMinutes *int      `json:"prep_time_minutes"`
+}
+
+type FoodDetailsResponse struct {
+	Food
+	Ingredients []FoodIngredient `json:"ingredients"`
+	MealTypes   []string         `json:"meal_types"`
 }
 
 type Categories struct {
@@ -42,6 +53,13 @@ type Meta struct {
 	TotalPage int
 }
 
+type FoodIngredient struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Quantity *float64  `json:"quantity"`
+	Unit     *string   `json:"unit"`
+}
+
 func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	query := `
     SELECT
@@ -53,7 +71,11 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
         f.currency,
         f.category_id,
         c.name AS category,
-        f.image_url
+        f.image_url,
+		f.food_type,
+        f.cuisine,
+        f.serving_size,
+        f.prep_time_minutes
     FROM foods f
     JOIN categories c ON f.category_id = c.id
 	WHERE ($1::TEXT IS NULL OR f.name ILIKE '%'||$1|| '%')
@@ -90,7 +112,7 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 
 	for rows.Next() {
 		var food Food
-		err := rows.Scan(&food.ID, &food.Name, &food.Slug, &food.Description, &food.EstimatedPrice, &food.Currency, &food.CategoryID, &food.Category, &food.ImageURL)
+		err := rows.Scan(&food.ID, &food.Name, &food.Slug, &food.Description, &food.EstimatedPrice, &food.Currency, &food.CategoryID, &food.Category, &food.ImageURL, &food.FoodType, &food.Cuisine, &food.ServingSize, &food.PrepTimeMinutes)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -115,10 +137,14 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 		foodFiter.MaxPrice,
 	).Scan(&total)
 
+	if err != nil {
+		return nil, 0, err
+	}
+
 	return foods, total, nil
 }
 
-func GetFoodById(id uuid.UUID) (*Food, error) {
+func GetFoodById(id uuid.UUID) (*FoodDetailsResponse, error) {
 	query := `
     SELECT
         f.id,
@@ -129,17 +155,58 @@ func GetFoodById(id uuid.UUID) (*Food, error) {
         f.currency,
         f.category_id,
         c.name AS category,
-        f.image_url
+        f.image_url,
+		f.food_type,
+        f.cuisine,
+        f.serving_size,
+        f.prep_time_minutes,
+    COALESCE(
+		JSON_AGG(
+			JSON_BUILD_OBJECT(
+				'id', i.id,
+				'name', i.name,
+				'quantity', fi.quantity,
+				'unit', fi.unit
+			)
+		) FILTER (WHERE i.id IS NOT NULL),
+		'[]'::JSON
+	) AS ingredients,
+	COALESCE(
+    (
+        SELECT JSON_AGG(mt.name)
+        FROM food_meal_types fmt
+        JOIN meal_types mt ON fmt.meal_type_id = mt.id
+        WHERE fmt.food_id = f.id
+    ),
+    '[]'::JSON
+	) AS meal_types
     FROM foods f
     JOIN categories c ON f.category_id = c.id
+	LEFT JOIN food_ingredients fi ON f.id = fi.food_id
+	LEFT JOIN ingredients i ON fi.ingredient_id = i.id
     WHERE f.id = $1
+	GROUP BY f.id, c.id
 `
 
 	row := db.DBpool.QueryRow(db.Ctx, query, id)
 
-	var food Food
+	var food FoodDetailsResponse
+	var ingredientsJSON []byte
+	var mealTypeJson []byte
 
-	err := row.Scan(&food.ID, &food.Name, &food.Slug, &food.Description, &food.EstimatedPrice, &food.Currency, &food.CategoryID, &food.Category, &food.ImageURL)
+	err := row.Scan(&food.ID, &food.Name, &food.Slug, &food.Description, &food.EstimatedPrice, &food.Currency, &food.CategoryID, &food.Category, &food.ImageURL, &food.FoodType, &food.Cuisine, &food.ServingSize, &food.PrepTimeMinutes, &ingredientsJSON, &mealTypeJson)
+
+	if err != nil {
+		return nil, err
+	}
+
+	err = json.Unmarshal(ingredientsJSON, &food.Ingredients)
+
+	if err != nil {
+		return nil, err
+	}
+
+	err = json.Unmarshal(mealTypeJson, &food.MealTypes)
 
 	if err != nil {
 		return nil, err
