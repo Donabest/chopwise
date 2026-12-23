@@ -75,6 +75,32 @@ func getAllFoods(context *gin.Context) {
 		MaxPrice = &parsedMaxPrice
 	}
 
+	var cuisine *string
+	cuisineValue := context.Query("cuisine")
+
+	if cuisineValue != "" {
+		cuisine = &cuisineValue
+	}
+
+	var foodType *string
+	foodTypeValue := context.Query("food_type")
+
+	if foodTypeValue != "" {
+		foodType = &foodTypeValue
+	}
+
+	var mealTypesID *uuid.UUID
+	mealTypesValue := context.Query("meal_type_id")
+
+	if mealTypesValue != "" {
+		parsedValue, err := uuid.Parse(mealTypesValue)
+		if err != nil {
+			context.JSON(http.StatusBadRequest, gin.H{"message": "Invalid Meal type ID"})
+			return
+		}
+		mealTypesID = &parsedValue
+	}
+
 	sortBy := context.DefaultQuery("sort_by", "name")
 	order := context.DefaultQuery("order", "asc")
 	limit := context.DefaultQuery("limit", "10")
@@ -105,14 +131,17 @@ func getAllFoods(context *gin.Context) {
 	offset := (pageValue - 1) * limitValue
 
 	foods, total, err := model.GetAllFoods(model.FoodFilter{
-		Search:     searchFilter,
-		CategoryID: categoryID,
-		MinPrice:   MinPrice,
-		MaxPrice:   MaxPrice,
-		SortBy:     sortBy,
-		Order:      order,
-		Limit:      limitValue,
-		Offset:     offset,
+		Search:      searchFilter,
+		CategoryID:  categoryID,
+		MinPrice:    MinPrice,
+		MaxPrice:    MaxPrice,
+		Cuisine:     cuisine,
+		FoodType:    foodType,
+		MealTypesId: mealTypesID,
+		SortBy:      sortBy,
+		Order:       order,
+		Limit:       limitValue,
+		Offset:      offset,
 	})
 
 	if err != nil {

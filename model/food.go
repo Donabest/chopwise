@@ -36,14 +36,17 @@ type Categories struct {
 }
 
 type FoodFilter struct {
-	Search     *string
-	CategoryID *uuid.UUID
-	MinPrice   *int64
-	MaxPrice   *int64
-	SortBy     string
-	Order      string
-	Limit      int
-	Offset     int
+	Search      *string
+	CategoryID  *uuid.UUID
+	MinPrice    *int64
+	MaxPrice    *int64
+	Cuisine     *string
+	FoodType    *string
+	MealTypesId *uuid.UUID
+	SortBy      string
+	Order       string
+	Limit       int
+	Offset      int
 }
 
 type Meta struct {
@@ -82,14 +85,25 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	AND ($2::UUID IS NULL OR f.category_id=$2)
 	AND ($3::BIGINT IS NULL OR f.estimated_price >= $3)
 	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4)
+	AND ($5::TEXT IS NULL OR f.cuisine=$5)
+	AND ($6::TEXT IS NULL OR f.food_type=$6)
+	AND (
+    $7::UUID IS NULL
+    OR EXISTS (
+        SELECT 1
+        FROM food_meal_types fmt
+        WHERE fmt.food_id = f.id
+        AND fmt.meal_type_id = $7
+      )
+    )
 	ORDER BY
-		CASE WHEN $5 = 'price' AND $6 = 'asc' THEN f.estimated_price END ASC,
-		CASE WHEN $5 = 'price' AND $6 = 'desc' THEN f.estimated_price END DESC,
-		CASE WHEN $5 = 'name' AND $6 = 'asc' THEN f.name END ASC,
-		CASE WHEN $5 = 'name' AND $6 = 'desc' THEN f.name END DESC,
+		CASE WHEN $8 = 'price' AND $9 = 'asc' THEN f.estimated_price END ASC,
+		CASE WHEN $8 = 'price' AND $9 = 'desc' THEN f.estimated_price END DESC,
+		CASE WHEN $8 = 'name' AND $9 = 'asc' THEN f.name END ASC,
+		CASE WHEN $8 = 'name' AND $9 = 'desc' THEN f.name END DESC,
     f.id ASC
-    LIMIT $7
-    OFFSET $8;
+    LIMIT $10
+    OFFSET $11;
 `
 
 	countQuery := `
@@ -98,9 +112,20 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	WHERE ($1::TEXT IS NULL OR f.name ILIKE '%'||$1|| '%')
 	AND ($2::UUID IS NULL OR f.category_id=$2)
 	AND ($3::BIGINT IS NULL OR f.estimated_price >= $3)
-	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4);`
+	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4)
+	AND ($5::TEXT IS NULL OR f.cuisine=$5)
+	AND ($6::TEXT IS NULL OR f.food_type=$6)
+	AND (
+    $7::UUID IS NULL
+    OR EXISTS (
+        SELECT 1
+        FROM food_meal_types fmt
+        WHERE fmt.food_id = f.id
+        AND fmt.meal_type_id = $7
+      )
+    );`
 
-	rows, err := db.DBpool.Query(db.Ctx, query, foodFiter.Search, foodFiter.CategoryID, foodFiter.MinPrice, foodFiter.MaxPrice, foodFiter.SortBy, foodFiter.Order, foodFiter.Limit, foodFiter.Offset)
+	rows, err := db.DBpool.Query(db.Ctx, query, foodFiter.Search, foodFiter.CategoryID, foodFiter.MinPrice, foodFiter.MaxPrice, foodFiter.Cuisine, foodFiter.FoodType, foodFiter.MealTypesId, foodFiter.SortBy, foodFiter.Order, foodFiter.Limit, foodFiter.Offset)
 
 	if err != nil {
 		return nil, 0, err
@@ -135,6 +160,9 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 		foodFiter.CategoryID,
 		foodFiter.MinPrice,
 		foodFiter.MaxPrice,
+		foodFiter.Cuisine,
+		foodFiter.FoodType,
+		foodFiter.MealTypesId,
 	).Scan(&total)
 
 	if err != nil {
