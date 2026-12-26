@@ -1,4 +1,4 @@
-package model
+package food
 
 import (
 	"chopwise/db"
@@ -7,63 +7,7 @@ import (
 	"github.com/google/uuid"
 )
 
-type Food struct {
-	ID              uuid.UUID `json:"id"`
-	Name            string    `json:"name"`
-	Slug            string    `json:"slug"`
-	Description     string    `json:"description"`
-	EstimatedPrice  *int64    `json:"estimated_price"`
-	Currency        string    `json:"currency"`
-	CategoryID      uuid.UUID `json:"category_id"`
-	Category        string    `json:"category"`
-	ImageURL        string    `json:"image_url"`
-	FoodType        *string   `json:"food_type"`
-	Cuisine         *string   `json:"cuisine"`
-	ServingSize     *string   `json:"serving_size"`
-	PrepTimeMinutes *int      `json:"prep_time_minutes"`
-}
-
-type FoodDetailsResponse struct {
-	Food
-	Ingredients []FoodIngredient `json:"ingredients"`
-	MealTypes   []string         `json:"meal_types"`
-}
-
-type Categories struct {
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
-	Slug string    `json:"slug"`
-}
-
-type FoodFilter struct {
-	Search      *string
-	CategoryID  *uuid.UUID
-	MinPrice    *int64
-	MaxPrice    *int64
-	Cuisine     *string
-	FoodType    *string
-	MealTypesId *uuid.UUID
-	SortBy      string
-	Order       string
-	Limit       int
-	Offset      int
-}
-
-type Meta struct {
-	Page      int
-	Limit     int
-	Total     int64
-	TotalPage int
-}
-
-type FoodIngredient struct {
-	ID       uuid.UUID `json:"id"`
-	Name     string    `json:"name"`
-	Quantity *float64  `json:"quantity"`
-	Unit     *string   `json:"unit"`
-}
-
-func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
+func fetchAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	query := `
     SELECT
         f.id,
@@ -81,7 +25,17 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
         f.prep_time_minutes
     FROM foods f
     JOIN categories c ON f.category_id = c.id
-	WHERE ($1::TEXT IS NULL OR f.name ILIKE '%'||$1|| '%')
+	WHERE (
+		$1::TEXT IS NULL
+		OR f.name ILIKE '%' || $1 || '%'
+		OR EXISTS (
+			SELECT 1
+			FROM food_ingredients fi
+			JOIN ingredients i ON i.id = fi.ingredient_id
+			WHERE fi.food_id = f.id
+			AND i.name ILIKE '%' || $1 || '%'
+		)
+	)
 	AND ($2::UUID IS NULL OR f.category_id=$2)
 	AND ($3::BIGINT IS NULL OR f.estimated_price >= $3)
 	AND ($4::BIGINT IS NULL OR f.estimated_price <= $4)
@@ -97,10 +51,18 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
       )
     )
 	ORDER BY
-		CASE WHEN $8 = 'price' AND $9 = 'asc' THEN f.estimated_price END ASC,
-		CASE WHEN $8 = 'price' AND $9 = 'desc' THEN f.estimated_price END DESC,
-		CASE WHEN $8 = 'name' AND $9 = 'asc' THEN f.name END ASC,
-		CASE WHEN $8 = 'name' AND $9 = 'desc' THEN f.name END DESC,
+    CASE WHEN $8 = 'price' AND $9 = 'asc'
+        THEN f.estimated_price END ASC NULLS LAST,
+
+    CASE WHEN $8 = 'price' AND $9 = 'desc'
+        THEN f.estimated_price END DESC NULLS LAST,
+
+    CASE WHEN $8 = 'name' AND $9 = 'asc'
+        THEN f.name END ASC,
+
+    CASE WHEN $8 = 'name' AND $9 = 'desc'
+        THEN f.name END DESC,
+
     f.id ASC
     LIMIT $10
     OFFSET $11;
@@ -172,7 +134,7 @@ func GetAllFoods(foodFiter FoodFilter) ([]Food, int64, error) {
 	return foods, total, nil
 }
 
-func GetFoodById(id uuid.UUID) (*FoodDetailsResponse, error) {
+func fetchFood(id uuid.UUID) (*FoodDetailsResponse, error) {
 	query := `
     SELECT
         f.id,
@@ -243,10 +205,51 @@ func GetFoodById(id uuid.UUID) (*FoodDetailsResponse, error) {
 	return &food, err
 }
 
-func GetFoodCategories() ([]Categories, error) {
-	query := `SELECT id, name, slug FROM categories`
+func fetchRelatedFoods(id uuid.UUID, limit int) ([]Food, error) {
+	query := `
+    SELECT
+        f.id,
+        f.name,
+        f.slug,
+        f.description,
+        f.estimated_price,
+        f.currency,
+        f.category_id,
+        c.name AS category,
+        f.image_url,
+        f.food_type,
+        f.cuisine,
+        f.serving_size,
+        f.prep_time_minutes
+    FROM foods f
+    JOIN categories c ON f.category_id = c.id
+    WHERE f.id <> $1
+    ORDER BY
+        (
+            CASE WHEN f.category_id = (
+                SELECT category_id FROM foods WHERE id = $1
+            ) THEN 4 ELSE 0 END
+            +
+            CASE WHEN f.cuisine = (
+                SELECT cuisine FROM foods WHERE id = $1
+            ) THEN 2 ELSE 0 END
+            +
+            CASE WHEN f.food_type = (
+                SELECT food_type FROM foods WHERE id = $1
+            ) THEN 2 ELSE 0 END
+        ) DESC,
+        ABS(
+            COALESCE(f.estimated_price, 0) -
+            COALESCE(
+                (SELECT estimated_price FROM foods WHERE id = $1),
+                0
+            )
+        ) ASC,
+        f.id ASC
+    LIMIT $2
+`
 
-	rows, err := db.DBpool.Query(db.Ctx, query)
+	rows, err := db.DBpool.Query(db.Ctx, query, id, limit)
 
 	if err != nil {
 		return nil, err
@@ -254,16 +257,17 @@ func GetFoodCategories() ([]Categories, error) {
 
 	defer rows.Close()
 
-	var categories []Categories
+	relatedFoods := make([]Food, 0)
 
 	for rows.Next() {
-		var category Categories
-		err = rows.Scan(&category.ID, &category.Name, &category.Slug)
+		var relateFood Food
+		err := rows.Scan(&relateFood.ID, &relateFood.Name, &relateFood.Slug, &relateFood.Description, &relateFood.EstimatedPrice, &relateFood.Currency, &relateFood.CategoryID, &relateFood.Category, &relateFood.ImageURL, &relateFood.FoodType, &relateFood.Cuisine, &relateFood.ServingSize, &relateFood.PrepTimeMinutes)
+
 		if err != nil {
 			return nil, err
 		}
 
-		categories = append(categories, category)
+		relatedFoods = append(relatedFoods, relateFood)
 	}
 
 	err = rows.Err()
@@ -272,5 +276,6 @@ func GetFoodCategories() ([]Categories, error) {
 		return nil, err
 	}
 
-	return categories, nil
+	return relatedFoods, nil
+
 }
